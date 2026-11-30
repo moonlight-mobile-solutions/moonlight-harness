@@ -4,6 +4,8 @@ This repo is **public**. It holds the Moonlight development standard (`harness/`
 
 ## Rules
 
+Standing rules live in [`.agents/rules/`](.agents/rules/). Read them at the start of every task.
+
 1. **Nothing sensitive.** No client or project names, internal URLs, IDs, emails, personal paths or secrets. Skills use placeholders (`<project-id>`, `myapp`).
 2. **Right stack.** What every stack shares goes to `skills/common/`. A stack skill holds only its language specifics and names the common skill it builds on. Never copy a common rule into a stack skill.
 3. **Skill format.** Folder name equals the frontmatter `name` (lowercase kebab-case, at most 64 characters); `description` says what it covers and when to load it (at most 1024 characters). List every skill in `skills/<stack>/README.md`.

@@ -17,17 +17,49 @@ See the main README for `--agent` and `--stack`.
 ./scripts/link-project.sh ~/path/to/project --name myapp --stack flutter
 ```
 
-It creates, without overwriting anything that already exists:
+It creates, without overwriting or deleting any file:
 
 | Path | Purpose |
 |---|---|
 | `AGENTS.md` | Entry point for every agent, generated from `harness/templates/AGENTS.md` |
 | `CLAUDE.md` | One line, `@AGENTS.md`, because Claude Code does not read `AGENTS.md` on its own |
 | `.agents/skills/` | Project skills, read by Codex, Gemini CLI, Cursor and Copilot |
-| `.claude/skills` | Symlink to `../.agents/skills`, read by Claude Code |
 | `.agents/rules/` | Standing rules of the project (language, punctuation, release cadence...) |
+| `.claude/skills`, `.claude/rules` | Symlinks to the `.agents/` folders, read by Claude Code |
+| `.gitignore` lines | Keep the agent files tracked even if a global gitignore hides them, and ignore the personal files and `.env`. Ignore patterns go at the top, so the exceptions the project already has still win. If the whole `.claude/` is ignored, only the links that were created are re-included |
 
 Then fill the `TODO` markers in `AGENTS.md`.
+
+A project that already has real `.claude/skills` or `.claude/rules` folders gets their content moved to `.agents/` and the link put in their place. The script never deletes content: it leaves a folder untouched, and tells you why, when a name exists on both sides (even with identical content), when links, a Git repository or a submodule are inside, or when the machine cannot create symlinks. Review what moved before committing: it may have been personal and untracked until then.
+
+### Project layout
+
+```text
+myapp/
+├── AGENTS.md                   entry point for every agent
+├── CLAUDE.md                   @AGENTS.md
+├── .agents/                    the content lives here
+│   ├── rules/                  always loaded
+│   └── skills/<name>/SKILL.md  loaded when the task asks for it
+└── .claude/
+    ├── rules  -> ../.agents/rules
+    └── skills -> ../.agents/skills
+```
+
+Content is written once, in `.agents/`. An agent that needs its own folder gets a symlink, never a copy.
+
+Add these only when there is something real to put in them. No empty folders or placeholder files.
+
+| Item | Add it when | Committed |
+|---|---|---|
+| `CLAUDE.local.md` | You have personal notes for this project | no |
+| `.mcp.json` | The project depends on an MCP server (tokens stay in environment variables) | yes |
+| `.claude/settings.json` | The team shares permissions, model or hooks | yes |
+| `.claude/settings.local.json` | You override the above on your machine | no |
+| `.claude/agents/` | The project needs its own sub-agent | yes |
+| `.claude/hooks/` | A rule must be enforced by a script, registered in `settings.json` | yes |
+
+There is no `commands/` folder: Claude Code treats custom commands as skills, so write a skill.
 
 ## 3. Write project skills in layers
 

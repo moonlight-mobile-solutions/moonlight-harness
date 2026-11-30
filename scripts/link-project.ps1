@@ -1,11 +1,11 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Prepares a project for the harness: AGENTS.md, CLAUDE.md, .agents/skills and the .claude/skills link.
-Never overwrites a file that already exists.
+Prepares a project for the harness: AGENTS.md, CLAUDE.md, .agents/, the .claude links and the .gitignore lines.
+Never overwrites or deletes a file of the project. Content found in a real .claude/skills or .claude/rules folder moves to .agents/.
 
 .DESCRIPTION
-.claude/skills is a relative symbolic link committed to the project. On Windows, creating it needs
+.claude/skills and .claude/rules are relative symbolic links committed to the project. On Windows, creating them needs
 Developer Mode (or an elevated shell), and the repo needs `git config core.symlinks true`.
 
 .EXAMPLE
@@ -66,34 +66,207 @@ foreach ($dir in '.agents/skills', '.agents/rules') {
   }
 }
 
+function Test-Link([string]$Path) {
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+  [bool]($item -and $item.LinkType)
+}
+
+# Does not descend into links, so a loop cannot hang it.
+function Find-Link([string]$Path) {
+  foreach ($child in Get-ChildItem -LiteralPath $Path -Force) {
+    if ($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $child.FullName }
+    elseif ($child.PSIsContainer) { Find-Link $child.FullName }
+  }
+}
+
+function Test-CanSymlink {
+  $name = ".link-probe.$PID"
+  $probe = Join-Path (Join-Path $Project '.claude') $name
+  $windows = [System.Environment]::OSVersion.Platform -eq 'Win32NT'
+  if ($windows) { cmd /c "mklink /D `"$probe`" .link-probe-target >nul 2>&1" }
+  else { sh -c 'ln -s .link-probe-target "$1" 2>/dev/null' sh $probe }
+  $created = Test-Link $probe
+  if ($created) {
+    if ($windows) { cmd /c "rmdir `"$probe`"" } else { [System.IO.File]::Delete($probe) }
+  }
+  $global:LASTEXITCODE = 0
+  $created
+}
+
+# Moves a real .claude/<dir> into .agents/<dir> so the link can take its place. All or nothing per folder,
+# and only when nothing can be lost: no links involved and no name on both sides.
+$migrated = @()
+foreach ($dir in 'skills', 'rules') {
+  $claudeRoot = Join-Path $Project '.claude'
+  $agentsRoot = Join-Path $Project '.agents'
+  $src = Join-Path $claudeRoot $dir
+  $dst = Join-Path $agentsRoot $dir
+  if (Test-Link $src) {
+    $target = "$((Get-Item -LiteralPath $src -Force).Target)".Replace('\', '/')
+    if ($target -ne "../.agents/$dir") { Write-Warning ".claude/$dir links to '$target', check that it is .agents/$dir" }
+    continue
+  }
+  if (-not (Test-Path -LiteralPath $src)) { continue }
+  if (-not (Test-Path -LiteralPath $src -PathType Container)) {
+    Write-Warning ".claude/$dir is a file, not a link (cloned without core.symlinks?), so Claude Code does not read .agents/$dir"
+    continue
+  }
+  if ((Test-Link $claudeRoot) -or (Test-Link $agentsRoot) -or (Test-Link $dst)) {
+    Write-Warning ".claude/$dir not moved: .claude, .agents or .agents/$dir is a link. Sort it out by hand."
+    continue
+  }
+  $links = @(Find-Link $src)
+  if (Test-Path -LiteralPath $dst) { $links += @(Find-Link $dst) }
+  if ($links.Count) {
+    Write-Warning ".claude/$dir not moved, moving could break these links. Move the content by hand: $($links -join ', ')"
+    continue
+  }
+  $repos = @(Get-ChildItem -LiteralPath $src -Recurse -Force -Filter '.git' | ForEach-Object FullName)
+  if ($repos.Count) {
+    Write-Warning ".claude/$dir not moved, it holds a Git repository or submodule. Move it with git mv: $($repos -join ', ')"
+    continue
+  }
+  $entries = @(Get-ChildItem -LiteralPath $src -Force)
+  $conflicts = @($entries | Where-Object { Test-Exists (Join-Path $dst $_.Name) } | ForEach-Object Name)
+  if ($conflicts.Count) {
+    Write-Warning ".claude/$dir not moved, these also exist in .agents/${dir}: $($conflicts -join ', '). Merge them by hand and run again."
+    continue
+  }
+  if (-not $DryRun -and -not (Test-CanSymlink)) {
+    Write-Warning ".claude/$dir not moved: cannot create symlinks here. On Windows, turn on Developer Mode (Settings > System > For developers) and run again."
+    continue
+  }
+  foreach ($entry in $entries) {
+    Write-Host "  > .claude/$dir/$($entry.Name) -> .agents/$dir/ (review before committing)"
+    Invoke-Step "move $($entry.FullName)" { Move-Item -LiteralPath $entry.FullName -Destination (Join-Path $dst $entry.Name) }
+  }
+  Invoke-Step "remove $src" { Remove-Item -LiteralPath $src -Force }
+  $migrated += $dir
+}
+
 foreach ($rule in Get-ChildItem -LiteralPath (Join-Path $Templates 'rules') -Filter '*.md') {
   $target = Join-Path (Join-Path $Project '.agents/rules') $rule.Name
-  if (Test-Exists $target) { Skip ".agents/rules/$($rule.Name)" } else {
+  $claudeRules = Join-Path (Join-Path $Project '.claude') 'rules'
+  if (Test-Exists $target) { Skip ".agents/rules/$($rule.Name)" }
+  elseif (-not (Test-Link $claudeRules) -and (Test-Path -LiteralPath (Join-Path $claudeRules $rule.Name))) { Skip ".claude/rules/$($rule.Name)" }
+  else {
     Write-Host "  + .agents/rules/$($rule.Name)"
     Invoke-Step "copy $($rule.Name)" { Copy-Item -LiteralPath $rule.FullName -Destination $target }
   }
 }
 
 $claudeDir = Join-Path $Project '.claude'
-$claudeSkills = Join-Path $claudeDir 'skills'
-if (Test-Exists $claudeSkills) { Skip '.claude/skills' } else {
-  Write-Host '  + .claude/skills -> ../.agents/skills'
+foreach ($dir in 'skills', 'rules') {
+  $link = Join-Path $claudeDir $dir
+  if ((Test-Exists $link) -and -not ($DryRun -and $migrated -contains $dir)) { Skip ".claude/$dir"; continue }
+  Write-Host "  + .claude/$dir -> ../.agents/$dir"
   Invoke-Step "mkdir $claudeDir" { New-Item -ItemType Directory -Path $claudeDir -Force }
-  Invoke-Step "symlink $claudeSkills -> ../.agents/skills" {
+  Invoke-Step "symlink $link -> ../.agents/$dir" {
     Push-Location $claudeDir
     try {
       if ([System.Environment]::OSVersion.Platform -eq 'Win32NT') {
-        cmd /c mklink /D skills '..\.agents\skills' | Out-Null
+        cmd /c mklink /D $dir "..\.agents\$dir" | Out-Null
       } else {
-        ln -s ../.agents/skills skills
+        ln -s "../.agents/$dir" $dir
       }
     } finally {
       Pop-Location
     }
   }
-  if (-not $DryRun -and -not (Get-Item -LiteralPath $claudeSkills -Force -ErrorAction SilentlyContinue)) {
-    Write-Warning 'Could not create .claude/skills. On Windows, turn on Developer Mode (Settings > System > For developers) and run again.'
+  if (-not $DryRun -and -not (Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue)) {
+    Write-Warning "Could not create .claude/$dir. On Windows, turn on Developer Mode (Settings > System > For developers) and run again."
   }
 }
+
+$gitignore = Join-Path $Project '.gitignore'
+
+function Test-Line([string]$Line) {
+  if (-not (Test-Path -LiteralPath $gitignore)) { return $false }
+  ([System.IO.File]::ReadAllText($gitignore) -split "`r?`n") -ccontains $Line
+}
+
+function Add-Line([string]$Line) {
+  Write-Host "  + .gitignore: $Line"
+  $prefix = ''
+  if ((Test-Path -LiteralPath $gitignore) -and ([System.IO.File]::ReadAllText($gitignore) -notmatch '(^|\n)\z')) { $prefix = "`n" }
+  Invoke-Step "append $Line" { [System.IO.File]::AppendAllText($gitignore, "$prefix$Line`n", $Utf8NoBom) }
+}
+
+# Ignore patterns go first, so every exception the project already has still wins over them.
+function Add-LineOnTop([string]$Line) {
+  Write-Host "  + .gitignore: $Line"
+  Invoke-Step "prepend $Line" {
+    [byte[]]$old = @()
+    if (Test-Path -LiteralPath $gitignore) { $old = [System.IO.File]::ReadAllBytes($gitignore) }
+    $skip = 0
+    if ($old.Length -ge 3 -and $old[0] -eq 0xEF -and $old[1] -eq 0xBB -and $old[2] -eq 0xBF) { $skip = 3 }
+    [byte[]]$head = $Utf8NoBom.GetBytes("$Line`n")
+    $stream = New-Object System.IO.MemoryStream
+    $stream.Write($head, 0, $head.Length)
+    $stream.Write($old, $skip, $old.Length - $skip)
+    [System.IO.File]::WriteAllBytes($gitignore, $stream.ToArray())
+  }
+}
+
+# A global gitignore may hide the agent files, so the project re-includes them.
+foreach ($line in '!AGENTS.md', '!CLAUDE.md', '!.agents/') {
+  if (-not (Test-Line $line)) { Add-Line $line }
+}
+
+foreach ($line in 'CLAUDE.local.md', '.claude/settings.local.json', '.env') {
+  if (-not (Test-Line $line)) { Add-LineOnTop $line }
+}
+
+if (-not (Test-Line '.env.*')) {
+  Add-LineOnTop '.env.*'
+  if (-not (Test-Line '!.env.example')) { Add-Line '!.env.example' }
+}
+
+function Test-Ignored([string]$Path) {
+  git -C $Project check-ignore -q --no-index $Path 2>$null
+  $LASTEXITCODE -eq 0
+}
+
+# A real folder may hold personal files, so only a link (or one a dry run would create) is ever re-included.
+function Test-Linked([string]$Dir) {
+  $link = Join-Path (Join-Path $Project '.claude') $Dir
+  if (Test-Link $link) {
+    $target = "$((Get-Item -LiteralPath $link -Force).Target)".Replace('\', '/').TrimEnd('/')
+    return $target -match "(^|/)\.agents/$Dir$"
+  }
+  $DryRun -and (-not (Test-Exists $link) -or $migrated -contains $Dir)
+}
+
+# When the whole .claude/ is ignored, only the links are re-included; everything else in it stays ignored.
+function Add-LinkException {
+  $hidden = @('skills', 'rules' | Where-Object { (Test-Linked $_) -and (Test-Ignored ".claude/$_") })
+  if (-not $hidden.Count) { return }
+  if (-not (Test-Ignored '.claude/link-project-probe')) {
+    Write-Warning "Ignored by name in .gitignore, so these links will not be committed: $($hidden -join ', ')"
+    return
+  }
+  $origin = "$(git -C $Project check-ignore -v --no-index .claude/link-project-probe 2>$null)"
+  if ($origin -match '\.claude/\.gitignore:') {
+    Write-Warning ".claude/.gitignore hides the links: $($hidden -join ', '). Re-include them there by hand."
+    return
+  }
+  if (-not (Test-Line '.claude/*')) { Add-LineOnTop '.claude/*' }
+  Add-Line '!.claude/'
+  foreach ($dir in $hidden) {
+    Add-Line "!.claude/$dir"
+    if (-not $DryRun -and (Test-Ignored ".claude/$dir")) { Write-Warning ".claude/$dir is still ignored." }
+  }
+}
+
+$ErrorActionPreference = 'Continue'
+git -C $Project rev-parse --git-dir 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) {
+  Add-LinkException
+  if (-not $DryRun -and -not (Test-Ignored '.env')) { Write-Warning '.env is not ignored: a rule in .gitignore re-includes it.' }
+} else {
+  Write-Warning 'Not a Git repository yet: after git init, run again so the ignore rules can be checked.'
+}
+$global:LASTEXITCODE = 0
+$ErrorActionPreference = 'Stop'
 
 if ($DryRun) { Write-Host 'Dry run: nothing changed.' } else { Write-Host 'Done. Fill the TODO markers in AGENTS.md.' }
