@@ -40,6 +40,111 @@ jobs:
           ./scripts/link-project.sh "$project" --name 'R&D|x' --stack flutter
           grep -q 'Agent Guidelines for R&D|x' "$project/AGENTS.md"
           test "$(readlink "$project/.claude/skills")" = ../.agents/skills
+          test "$(readlink "$project/.claude/rules")" = ../.agents/rules
+          ./scripts/link-project.sh "$project" --stack flutter
+          test "$(grep -cxF '!.agents/' "$project/.gitignore")" = 1
+          old="$RUNNER_TEMP/existing"
+          git init -q "$old"
+          mkdir -p "$old/.claude/rules" "$old/.claude/skills/mine" "$old/.agents/skills/mine"
+          echo '.claude/' > "$old/.gitignore"
+          echo style > "$old/.claude/rules/style.md"
+          echo a > "$old/.claude/skills/mine/SKILL.md"
+          echo b > "$old/.agents/skills/mine/SKILL.md"
+          ./scripts/link-project.sh "$old"
+          test "$(readlink "$old/.claude/rules")" = ../.agents/rules
+          test "$(cat "$old/.agents/rules/style.md")" = style
+          test ! -L "$old/.claude/skills"
+          test "$(cat "$old/.claude/skills/mine/SKILL.md")" = a
+          test "$(cat "$old/.agents/skills/mine/SKILL.md")" = b
+          if git -C "$old" check-ignore -q --no-index .claude/rules; then exit 1; fi
+          git -C "$old" check-ignore -q --no-index .claude/settings.json
+          git -C "$old" check-ignore -q --no-index .env
+          if git -C "$old" check-ignore -q --no-index .env.example; then exit 1; fi
+      - name: link-project.sh never loses content
+        run: |
+          new_case() { dir="$RUNNER_TEMP/case-$1"; mkdir -p "$dir"; git init -q "$dir"; }
+          new_case duplicate
+          mkdir -p "$dir/.claude/rules" "$dir/.agents/rules"
+          echo same > "$dir/.claude/rules/a.md"; echo same > "$dir/.agents/rules/a.md"
+          ./scripts/link-project.sh "$dir"
+          test ! -L "$dir/.claude/rules"
+          test "$(cat "$dir/.claude/rules/a.md")" = same
+          new_case agents-is-claude
+          mkdir -p "$dir/.claude/skills/x"; echo x > "$dir/.claude/skills/x/SKILL.md"
+          ln -s .claude "$dir/.agents"
+          ./scripts/link-project.sh "$dir"
+          test "$(cat "$dir/.claude/skills/x/SKILL.md")" = x
+          new_case link-back
+          mkdir -p "$dir/.claude/skills/x" "$dir/.agents/skills/x"; echo x > "$dir/.claude/skills/x/SKILL.md"
+          ln -s ../../../.claude/skills/x/SKILL.md "$dir/.agents/skills/x/SKILL.md"
+          ./scripts/link-project.sh "$dir"
+          test ! -L "$dir/.claude/skills/x/SKILL.md"
+          test "$(cat "$dir/.agents/skills/x/SKILL.md")" = x
+          new_case folder-and-file
+          mkdir -p "$dir/.claude/rules/foo" "$dir/.agents/rules"
+          echo same > "$dir/.claude/rules/foo/foo"; echo other > "$dir/.claude/rules/foo/other"; echo same > "$dir/.agents/rules/foo"
+          ./scripts/link-project.sh "$dir"
+          test "$(cat "$dir/.claude/rules/foo/other")" = other
+          new_case relative-link
+          mkdir -p "$dir/.claude/vendor/foo" "$dir/.claude/skills"; echo foo > "$dir/.claude/vendor/foo/SKILL.md"
+          ln -s ../vendor/foo "$dir/.claude/skills/foo"
+          ./scripts/link-project.sh "$dir"
+          test "$(cat "$dir/.claude/skills/foo/SKILL.md")" = foo
+          new_case agents-outside
+          mkdir -p "$dir/.claude/rules" "$RUNNER_TEMP/shared"; echo mine > "$dir/.claude/rules/mine.md"
+          ln -s "$RUNNER_TEMP/shared" "$dir/.agents"
+          ./scripts/link-project.sh "$dir"
+          test "$(cat "$dir/.claude/rules/mine.md")" = mine
+          test ! -e "$RUNNER_TEMP/shared/rules/mine.md"
+          new_case no-symlinks
+          mkdir -p "$dir/.claude/rules" "$dir/.claude/skills"; echo mine > "$dir/.claude/rules/mine.md"
+          chmod 555 "$dir/.claude"
+          ./scripts/link-project.sh "$dir"
+          chmod 755 "$dir/.claude"
+          test "$(cat "$dir/.claude/rules/mine.md")" = mine
+          new_case exceptions
+          printf '%s\n' '.claude/*' '!.claude/settings.json' '!.claude/agents/' '.env*' '!.env.template' > "$dir/.gitignore"
+          ./scripts/link-project.sh "$dir"
+          for kept in .claude/settings.json .claude/agents/x.md .env.template .env.example .claude/rules .claude/skills; do
+            if git -C "$dir" check-ignore -q --no-index "$kept"; then echo "$kept is ignored"; exit 1; fi
+          done
+          for hidden in .env .env.local .claude/settings.local.json; do
+            git -C "$dir" check-ignore -q --no-index "$hidden"
+          done
+          new_case refused-stays-private
+          mkdir -p "$dir/.claude/skills/mine" "$dir/.agents/skills/mine"
+          echo '.claude/' > "$dir/.gitignore"; echo secret > "$dir/.claude/skills/mine/SKILL.md"
+          ./scripts/link-project.sh "$dir"
+          status="$(git -C "$dir" status --porcelain -uall)"
+          if grep -q '\.claude/skills' <<< "$status"; then exit 1; fi
+          grep -q '\.claude/rules' <<< "$status"
+          new_case link-ignored-by-name
+          echo '.claude/rules' > "$dir/.gitignore"
+          ./scripts/link-project.sh "$dir"
+          if git -C "$dir" check-ignore -q --no-index .claude/settings.json; then exit 1; fi
+          git -C "$dir" check-ignore -q --no-index .claude/rules
+          new_case link-fails
+          mkdir -p "$dir/.claude"; chmod 555 "$dir/.claude"
+          ./scripts/link-project.sh "$dir"
+          chmod 755 "$dir/.claude"
+          git -C "$dir" check-ignore -q --no-index .env
+          plain="$RUNNER_TEMP/case-not-a-repo"; mkdir -p "$plain"
+          warnings="$(./scripts/link-project.sh "$plain" 2>&1)"
+          grep -q 'not a Git repository' <<< "$warnings"
+          new_case submodule
+          mkdir -p "$dir/.claude/skills/foo"; echo 'gitdir: elsewhere' > "$dir/.claude/skills/foo/.git"
+          ./scripts/link-project.sh "$dir"
+          test -f "$dir/.claude/skills/foo/.git"
+          test ! -e "$dir/.agents/skills/foo"
+          new_case template-conflict
+          mkdir -p "$dir/.claude/rules"; echo mine > "$dir/.claude/rules/secrets.md"
+          ln -s secrets.md "$dir/.claude/rules/alias.md"
+          ./scripts/link-project.sh "$dir"
+          test ! -e "$dir/.agents/rules/secrets.md"
+          new_case nested-gitignore
+          mkdir -p "$dir/.claude"; echo '*' > "$dir/.claude/.gitignore"
+          ./scripts/link-project.sh "$dir"; ./scripts/link-project.sh "$dir"
+          if grep -qxF '!.claude/' "$dir/.gitignore"; then exit 1; fi
 
   windows:
     runs-on: windows-latest
@@ -69,3 +174,67 @@ jobs:
           .\scripts\link-project.ps1 -Project $project -Stack flutter
           if (-not (Select-String -Path "$project\AGENTS.md" -Pattern 'myapp' -Quiet)) { throw 'AGENTS.md not rendered' }
           if (-not (Test-Path "$project\.agents\rules\secrets.md")) { throw 'rules not copied' }
+          if (-not (Test-Path "$project\.claude\rules\secrets.md")) { throw 'rules link not created' }
+          .\scripts\link-project.ps1 -Project $project -Stack flutter
+          if (@(Get-Content "$project\.gitignore" | Where-Object { $_ -ceq '!.agents/' }).Count -ne 1) { throw 'gitignore lines duplicated' }
+          $old = Join-Path $env:RUNNER_TEMP 'existing'
+          New-Item -ItemType Directory -Path "$old\.claude\rules" -Force | Out-Null
+          Set-Content "$old\.claude\rules\style.md" 'style'
+          .\scripts\link-project.ps1 -Project $old
+          if ((Get-Content "$old\.agents\rules\style.md") -ne 'style') { throw 'rule not moved' }
+          if (-not (Get-Item "$old\.claude\rules" -Force).LinkType) { throw 'rules link not created after moving' }
+      - name: link-project.ps1 never loses content
+        shell: powershell
+        run: |
+          function New-Case([string]$Name, [string[]]$Folders) {
+            $dir = Join-Path $env:RUNNER_TEMP "case-$Name"
+            foreach ($folder in $Folders) { New-Item -ItemType Directory -Path (Join-Path $dir $folder) -Force | Out-Null }
+            git init -q $dir
+            $dir
+          }
+          function Assert-Content([string]$Path, [string]$Expected) {
+            if ((Get-Content -LiteralPath $Path) -ne $Expected) { throw "lost $Path" }
+          }
+          $dir = New-Case 'duplicate' '.claude\rules', '.agents\rules'
+          Set-Content "$dir\.claude\rules\a.md" 'same'; Set-Content "$dir\.agents\rules\a.md" 'same'
+          .\scripts\link-project.ps1 -Project $dir
+          Assert-Content "$dir\.claude\rules\a.md" 'same'
+          Assert-Content "$dir\.agents\rules\a.md" 'same'
+          if ((Get-Item "$dir\.claude\rules" -Force).LinkType) { throw 'duplicate folder was replaced by a link' }
+          $dir = New-Case 'agents-is-claude' '.claude\skills\x'
+          Set-Content "$dir\.claude\skills\x\SKILL.md" 'x'
+          cmd /c mklink /D "$dir\.agents" .claude
+          .\scripts\link-project.ps1 -Project $dir
+          Assert-Content "$dir\.claude\skills\x\SKILL.md" 'x'
+          $dir = New-Case 'entry-is-link' '.claude\skills', '.agents\skills\foo'
+          Set-Content "$dir\.agents\skills\foo\SKILL.md" 'foo'
+          cmd /c mklink /D "$dir\.claude\skills\foo" ..\..\.agents\skills\foo
+          .\scripts\link-project.ps1 -Project $dir
+          Assert-Content "$dir\.agents\skills\foo\SKILL.md" 'foo'
+          $dir = New-Case 'folder-and-file' '.claude\rules\foo', '.agents\rules'
+          Set-Content "$dir\.claude\rules\foo\other" 'other'; Set-Content "$dir\.agents\rules\foo" 'same'
+          .\scripts\link-project.ps1 -Project $dir
+          Assert-Content "$dir\.claude\rules\foo\other" 'other'
+          $dir = New-Case 'exceptions' '.'
+          Set-Content "$dir\.gitignore" '.claude/*', '!.claude/settings.json', '.env*', '!.env.template'
+          .\scripts\link-project.ps1 -Project $dir
+          foreach ($kept in '.claude/settings.json', '.env.template', '.env.example', '.claude/rules', '.claude/skills') {
+            git -C $dir check-ignore -q --no-index $kept
+            if ($LASTEXITCODE -eq 0) { throw "$kept is ignored" }
+          }
+          foreach ($hidden in '.env', '.env.local', '.claude/settings.local.json') {
+            git -C $dir check-ignore -q --no-index $hidden
+            if ($LASTEXITCODE -ne 0) { throw "$hidden is not ignored" }
+          }
+          $dir = New-Case 'refused-stays-private' '.claude\skills\mine', '.agents\skills\mine'
+          Set-Content "$dir\.gitignore" '.claude/'; Set-Content "$dir\.claude\skills\mine\SKILL.md" 'secret'
+          .\scripts\link-project.ps1 -Project $dir
+          $status = "$(git -C $dir status --porcelain -uall)"
+          if ($status -match '\.claude/skills') { throw 'private skill is visible to Git' }
+          if ($status -notmatch '\.claude/rules') { throw 'rules link is hidden from Git' }
+          $dir = New-Case 'ansi-gitignore' '.'
+          [System.IO.File]::WriteAllBytes("$dir\.gitignore", [byte[]](0x23, 0x20, 0xE7, 0x0A))
+          .\scripts\link-project.ps1 -Project $dir
+          if (-not ([System.IO.File]::ReadAllBytes("$dir\.gitignore") -contains 0xE7)) { throw 'gitignore bytes were rewritten' }
+          if (Get-ChildItem $env:RUNNER_TEMP -Recurse -Force -Filter '.link-probe*') { throw 'probe left behind' }
+          $global:LASTEXITCODE = 0

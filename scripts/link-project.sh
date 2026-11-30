@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prepares a project for the harness: AGENTS.md, CLAUDE.md, .agents/skills and the .claude/skills link.
-# Never overwrites a file that already exists.
+# Prepares a project for the harness: AGENTS.md, CLAUDE.md, .agents/, the .claude links and the .gitignore lines.
+# Never overwrites or deletes a file of the project. Content found in a real .claude/skills or .claude/rules folder moves to .agents/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -83,22 +83,181 @@ for dir in .agents/skills .agents/rules; do
   fi
 done
 
+warn() { echo "  ! $1" >&2; }
+
+# A dangling target makes shells that fake symlinks with copies fail too.
+can_symlink() {
+  local probe="$project/.claude/.link-probe.$$" result=1
+  ln -s .link-probe-target "$probe" 2> /dev/null && [ -L "$probe" ] && result=0
+  rm -f "$probe"
+  return "$result"
+}
+
+# Moves a real .claude/<dir> into .agents/<dir> so the link can take its place. All or nothing per folder,
+# and only when nothing can be lost: no links involved and no name on both sides.
+migrated=""
+migrate() {
+  local dir="$1" src="$project/.claude/$1" dst="$project/.agents/$1" entry target links conflicts=""
+  if [ -L "$src" ]; then
+    [ "$(readlink "$src")" = "../.agents/$dir" ] || warn ".claude/$dir links somewhere else, so Claude Code does not read .agents/$dir"
+    return 0
+  fi
+  [ -e "$src" ] || return 0
+  if [ ! -d "$src" ]; then
+    warn ".claude/$dir is a file, not a link (cloned without core.symlinks?), so Claude Code does not read .agents/$dir"
+    return 0
+  fi
+  if [ -L "$project/.claude" ] || [ -L "$project/.agents" ] || [ -L "$dst" ]; then
+    warn ".claude/$dir not moved: .claude, .agents or .agents/$dir is a link. Sort it out by hand."
+    return 0
+  fi
+  local trees=("$src")
+  [ -d "$dst" ] && trees+=("$dst")
+  links="$(find "${trees[@]}" -type l)"
+  if [ -n "$links" ]; then
+    warn ".claude/$dir not moved, moving could break these links. Move the content by hand:"
+    printf '%s\n' "$links" >&2
+    return 0
+  fi
+  local repos
+  repos="$(find "$src" -name .git)"
+  if [ -n "$repos" ]; then
+    warn ".claude/$dir not moved, it holds a Git repository or submodule. Move it with git mv:"
+    printf '%s\n' "$repos" >&2
+    return 0
+  fi
+  shopt -s dotglob nullglob
+  local entries=("$src"/*)
+  shopt -u dotglob nullglob
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    target="$dst/$(basename "$entry")"
+    if [ -e "$target" ]; then
+      conflicts="$conflicts $(basename "$entry")"
+    fi
+  done
+  if [ -n "$conflicts" ]; then
+    warn ".claude/$dir not moved, these also exist in .agents/$dir:$conflicts. Merge them by hand and run again."
+    return 0
+  fi
+  if ! $dry_run && ! can_symlink; then
+    warn ".claude/$dir not moved: cannot create symlinks here."
+    return 0
+  fi
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    echo "  > .claude/$dir/$(basename "$entry") -> .agents/$dir/ (review before committing)"
+    run mv "$entry" "$dst/$(basename "$entry")"
+  done
+  run rmdir "$src"
+  migrated="$migrated $dir"
+}
+
+for dir in skills rules; do
+  migrate "$dir"
+done
+
 for rule in "$TEMPLATES"/rules/*.md; do
   target="$project/.agents/rules/$(basename "$rule")"
   if [ -e "$target" ]; then
     skip ".agents/rules/$(basename "$rule")"
+  elif [ ! -L "$project/.claude/rules" ] && [ -e "$project/.claude/rules/$(basename "$rule")" ]; then
+    skip ".claude/rules/$(basename "$rule")"
   else
     echo "  + .agents/rules/$(basename "$rule")"
     run cp "$rule" "$target"
   fi
 done
 
-if [ -e "$project/.claude/skills" ] || [ -L "$project/.claude/skills" ]; then
-  skip .claude/skills
+for dir in skills rules; do
+  link="$project/.claude/$dir"
+  if { [ -e "$link" ] || [ -L "$link" ]; } && ! { $dry_run && [[ " $migrated " == *" $dir "* ]]; }; then
+    skip ".claude/$dir"
+  else
+    echo "  + .claude/$dir -> ../.agents/$dir"
+    if ! run mkdir -p "$project/.claude" || { ! $dry_run && ! can_symlink; } || ! run ln -s "../.agents/$dir" "$link"; then
+      warn "Could not create .claude/$dir, so Claude Code does not read .agents/$dir."
+    fi
+  fi
+done
+
+gitignore="$project/.gitignore"
+bom=$'\xef\xbb\xbf'
+gitignore_lines() { LC_ALL=C sed -e "1s/^$bom//" "$gitignore" | tr -d '\r'; }
+has_line() { [ -f "$gitignore" ] && grep -qxF -e "$1" <(gitignore_lines); }
+add_line() {
+  echo "  + .gitignore: $1"
+  $dry_run && return 0
+  if [ -s "$gitignore" ] && [ -n "$(tail -c1 "$gitignore")" ]; then
+    echo >> "$gitignore"
+  fi
+  printf '%s\n' "$1" >> "$gitignore"
+}
+# Ignore patterns go first, so every exception the project already has still wins over them.
+add_line_on_top() {
+  echo "  + .gitignore: $1"
+  $dry_run && return 0
+  local rest
+  rest="$(mktemp)"
+  [ ! -f "$gitignore" ] || LC_ALL=C sed -e "1s/^$bom//" "$gitignore" > "$rest"
+  { printf '%s\n' "$1"; cat "$rest"; } > "$gitignore"
+  rm -f "$rest"
+}
+
+# A global gitignore may hide the agent files, so the project re-includes them.
+for line in '!AGENTS.md' '!CLAUDE.md' '!.agents/'; do
+  has_line "$line" || add_line "$line"
+done
+
+for line in 'CLAUDE.local.md' '.claude/settings.local.json' '.env'; do
+  has_line "$line" || add_line_on_top "$line"
+done
+
+if ! has_line '.env.*'; then
+  add_line_on_top '.env.*'
+  has_line '!.env.example' || add_line '!.env.example'
+fi
+
+ignored() { git -C "$project" check-ignore -q --no-index "$1" 2> /dev/null; }
+# A real folder may hold personal files, so only a link (or one a dry run would create) is ever re-included.
+is_linked() {
+  local link="$project/.claude/$1"
+  if [ -L "$link" ]; then
+    [ "$(readlink "$link")" = "../.agents/$1" ]
+    return
+  fi
+  $dry_run && { [ ! -e "$link" ] || [[ " $migrated " == *" $1 "* ]]; }
+}
+
+# When the whole .claude/ is ignored, only the links are re-included; everything else in it stays ignored.
+reinclude_links() {
+  local dir hidden="" origin
+  for dir in skills rules; do
+    if is_linked "$dir" && ignored ".claude/$dir"; then hidden="$hidden $dir"; fi
+  done
+  [ -n "$hidden" ] || return 0
+  if ! ignored .claude/link-project-probe; then
+    warn "ignored by name in .gitignore, so these links will not be committed:$hidden"
+    return 0
+  fi
+  origin="$(git -C "$project" check-ignore -v --no-index .claude/link-project-probe)"
+  case "$origin" in
+    *.claude/.gitignore:*)
+      warn ".claude/.gitignore hides the links:$hidden. Re-include them there by hand."
+      return 0
+      ;;
+  esac
+  has_line '.claude/*' || add_line_on_top '.claude/*'
+  add_line '!.claude/'
+  for dir in $hidden; do
+    add_line "!.claude/$dir"
+    $dry_run || ! ignored ".claude/$dir" || warn ".claude/$dir is still ignored."
+  done
+}
+
+if git -C "$project" rev-parse --git-dir > /dev/null 2>&1; then
+  reinclude_links
+  $dry_run || ignored .env || warn ".env is not ignored: a rule in .gitignore re-includes it."
 else
-  echo "  + .claude/skills -> ../.agents/skills"
-  run mkdir -p "$project/.claude"
-  run ln -s ../.agents/skills "$project/.claude/skills"
+  warn "not a Git repository yet: after git init, run again so the ignore rules can be checked."
 fi
 
 $dry_run && echo "Dry run: nothing changed." || echo "Done. Fill the TODO markers in AGENTS.md."
