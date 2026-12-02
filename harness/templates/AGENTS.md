@@ -28,6 +28,7 @@ Shared skills come from the harness (stacks: {{STACKS}}). Project skills live in
 | Branch, commit | none | `git-workflow` |
 | Run the gate before done/commit | none | `quality-gate-workflow` |
 | Review staged changes | none | `pair-programming-git-review` |
+| Send a medium or large task to a specialist (only if the sub-agents are installed) | none | `specialist-agents` |
 | Write a PR description | none | `pull-request-description` |
 
 When a skill and the code disagree, the code wins: fix the skill in the same PR.

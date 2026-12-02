@@ -54,12 +54,20 @@ Every brief states:
 - Send back with a specific correction when something is off; after two rounds on the same issue, do it yourself.
 - The project rules still apply to delegated work: approved plan, quality gate, review before push. The coordinator owns the result.
 
+## With specialist agents
+
+The `specialist-agents` skill adds sub-agents by role: analyst, planner, reviewer, security, documenter and one implementer per stack. They work together with the executor:
+
+- Specialists do domain work from an approved plan, on Sonnet or Opus. The executor does mechanical work on Haiku. The coordinator calls both; a specialist cannot spawn the executor.
+- A specialist starts without the conversation too, so its brief has the same five parts.
+- Each specialist has its model fixed in its file. `CLAUDE_CODE_SUBAGENT_MODEL` overrides all of them, review and security included, so leave it unset where the specialists are installed.
+
 ## Claude Code setup
 
 Prefer a dedicated agent file over a global switch:
 
 - **Agent file (recommended):** copy [`executor.md`](executor.md) to `~/.claude/agents/executor.md` (every project) or `.claude/agents/executor.md` (one project). Its `model: haiku` applies only to that agent, so review, planning and audit sub-agents keep the stronger model.
-- **Global switch:** `"env": { "CLAUDE_CODE_SUBAGENT_MODEL": "haiku" }` in `settings.json` forces every sub-agent to Haiku, including code review and security audit agents. Use it only on a machine where cost matters more than review depth.
+- **Global switch:** `"env": { "CLAUDE_CODE_SUBAGENT_MODEL": "haiku" }` in `settings.json` forces every sub-agent to Haiku, including code review and security audit agents. Use it only on a machine where cost matters more than review depth, and never together with the specialist agents (see "With specialist agents").
 - **Coordinator instructions:** add to the project's `AGENTS.md` (or the user's global `CLAUDE.md`) a rule that makes delegation the default, not just allowed: Claude Code tells the main agent not to spawn sub-agents unless the user asks, so a rule that only authorizes delegation rarely fires. State the thresholds and that this is the user's standing request.
 - **Reminder hook:** a skill only applies once loaded, so point a `UserPromptSubmit` hook at [`delegation-reminder.sh`](delegation-reminder.sh) ([`delegation-reminder.ps1`](delegation-reminder.ps1) on Windows). It repeats the thresholds on every prompt and costs about 60 words each time. It reminds, it does not enforce: the model still decides. It assumes the `executor` agent is installed (first bullet); `scripts/install.sh` does not install it.
 

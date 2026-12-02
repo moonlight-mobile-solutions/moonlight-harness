@@ -2,20 +2,22 @@
 <#
 .SYNOPSIS
 Prepares a project for the harness: AGENTS.md, CLAUDE.md, .agents/, the .claude links and the .gitignore lines.
-Never overwrites or deletes a file of the project. Content found in a real .claude/skills or .claude/rules folder moves to .agents/.
+Never overwrites or deletes a file of the project. Content found in a real .claude/skills, .claude/rules or .claude/agents folder moves to .agents/.
 
 .DESCRIPTION
-.claude/skills and .claude/rules are relative symbolic links committed to the project. On Windows, creating them needs
+.claude/skills, .claude/rules (and .claude/agents with -Agents) are relative symbolic links committed to the project. On Windows, creating them needs
 Developer Mode (or an elevated shell), and the repo needs `git config core.symlinks true`.
 
 .EXAMPLE
 ./scripts/link-project.ps1 -Project C:\dev\myapp -Name myapp -Stack flutter
+./scripts/link-project.ps1 -Project C:\dev\myapp -Agents
 #>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true, Position = 0)][string]$Project,
   [string]$Name,
   [string[]]$Stack = @('common'),
+  [switch]$Agents,
   [switch]$DryRun
 )
 
@@ -33,6 +35,9 @@ $stacks = ($Stack -join ',') -split ',' | ForEach-Object { $_.Trim() } | Where-O
 foreach ($s in $stacks) {
   if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $Root 'skills') $s))) { throw "Unknown stack '$s'" }
 }
+
+$LinkDirs = @('skills', 'rules')
+if ($Agents) { $LinkDirs += 'agents' }
 
 function Invoke-Step([string]$Description, [scriptblock]$Action) {
   if ($DryRun) { Write-Host "    [dry-run] $Description" } else { & $Action | Out-Null }
@@ -58,7 +63,7 @@ if (Test-Exists $claudeMd) { Skip 'CLAUDE.md' } else {
   Invoke-Step "copy CLAUDE.md" { Copy-Item -LiteralPath (Join-Path $Templates 'CLAUDE.md') -Destination $claudeMd }
 }
 
-foreach ($dir in '.agents/skills', '.agents/rules') {
+foreach ($dir in ($LinkDirs | ForEach-Object { ".agents/$_" })) {
   $path = Join-Path $Project $dir
   if (Test-Exists $path) { Skip "$dir/" } else {
     Write-Host "  + $dir/"
@@ -96,7 +101,7 @@ function Test-CanSymlink {
 # Moves a real .claude/<dir> into .agents/<dir> so the link can take its place. All or nothing per folder,
 # and only when nothing can be lost: no links involved and no name on both sides.
 $migrated = @()
-foreach ($dir in 'skills', 'rules') {
+foreach ($dir in $LinkDirs) {
   $claudeRoot = Join-Path $Project '.claude'
   $agentsRoot = Join-Path $Project '.agents'
   $src = Join-Path $claudeRoot $dir
@@ -156,7 +161,7 @@ foreach ($rule in Get-ChildItem -LiteralPath (Join-Path $Templates 'rules') -Fil
 }
 
 $claudeDir = Join-Path $Project '.claude'
-foreach ($dir in 'skills', 'rules') {
+foreach ($dir in $LinkDirs) {
   $link = Join-Path $claudeDir $dir
   if ((Test-Exists $link) -and -not ($DryRun -and $migrated -contains $dir)) { Skip ".claude/$dir"; continue }
   Write-Host "  + .claude/$dir -> ../.agents/$dir"
@@ -239,7 +244,9 @@ function Test-Linked([string]$Dir) {
 
 # When the whole .claude/ is ignored, only the links are re-included; everything else in it stays ignored.
 function Add-LinkException {
-  $hidden = @('skills', 'rules' | Where-Object { (Test-Linked $_) -and (Test-Ignored ".claude/$_") })
+  $dirs = @($LinkDirs)
+  if (-not $Agents -and (Test-Link (Join-Path (Join-Path $Project '.claude') 'agents'))) { $dirs += 'agents' }
+  $hidden = @($dirs | Where-Object { (Test-Linked $_) -and (Test-Ignored ".claude/$_") })
   if (-not $hidden.Count) { return }
   if (-not (Test-Ignored '.claude/link-project-probe')) {
     Write-Warning "Ignored by name in .gitignore, so these links will not be committed: $($hidden -join ', ')"
@@ -268,5 +275,12 @@ if ($LASTEXITCODE -eq 0) {
 }
 $global:LASTEXITCODE = 0
 $ErrorActionPreference = 'Stop'
+
+if ($Agents -and -not $DryRun) {
+  $agentsPath = Join-Path $Project '.agents/agents'
+  if (-not (Test-Path -LiteralPath $agentsPath) -or -not @(Get-ChildItem -LiteralPath $agentsPath -Force).Count) {
+    Write-Warning '.agents/agents is empty and Git does not track empty folders: add an agent and commit it together with the .claude/agents link.'
+  }
+}
 
 if ($DryRun) { Write-Host 'Dry run: nothing changed.' } else { Write-Host 'Done. Fill the TODO markers in AGENTS.md.' }

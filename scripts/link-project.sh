@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepares a project for the harness: AGENTS.md, CLAUDE.md, .agents/, the .claude links and the .gitignore lines.
-# Never overwrites or deletes a file of the project. Content found in a real .claude/skills or .claude/rules folder moves to .agents/.
+# Never overwrites or deletes a file of the project. Content found in a real .claude/skills, .claude/rules or .claude/agents folder moves to .agents/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -8,10 +8,11 @@ TEMPLATES="$ROOT/harness/templates"
 
 usage() {
   cat <<EOF
-Usage: scripts/link-project.sh <project-dir> [--name NAME] [--stack LIST] [--dry-run]
+Usage: scripts/link-project.sh <project-dir> [--name NAME] [--stack LIST] [--agents] [--dry-run]
 
   --name NAME    project name used in AGENTS.md (default: the directory name)
   --stack LIST   comma-separated stacks the project uses, e.g. flutter,python (default: common)
+  --agents       also create .agents/agents/ and the .claude/agents link, for the project's own sub-agents
   --dry-run      print what would change, change nothing
 EOF
 }
@@ -22,12 +23,14 @@ case "$1" in -h|--help) usage; exit 0 ;; esac
 project="$1"; shift
 name=""
 stacks="common"
+with_agents=false
 dry_run=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) name="${2:?--name needs a value}"; shift 2 ;;
     --stack) stacks="${2:?--stack needs a value}"; shift 2 ;;
+    --agents) with_agents=true; shift ;;
     --dry-run) dry_run=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -41,6 +44,9 @@ project="$(cd "$project" && pwd)"
 for stack in ${stacks//,/ }; do
   [ -d "$ROOT/skills/$stack" ] || { echo "Unknown stack '$stack'. Known: $(find "$ROOT/skills" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort | tr '\n' ' ')" >&2; exit 2; }
 done
+
+link_dirs="skills rules"
+if $with_agents; then link_dirs="$link_dirs agents"; fi
 
 run() {
   if $dry_run; then
@@ -74,7 +80,8 @@ else
   run cp "$TEMPLATES/CLAUDE.md" "$project/CLAUDE.md"
 fi
 
-for dir in .agents/skills .agents/rules; do
+for name_dir in $link_dirs; do
+  dir=".agents/$name_dir"
   if [ -d "$project/$dir" ]; then
     skip "$dir/"
   else
@@ -151,7 +158,7 @@ migrate() {
   migrated="$migrated $dir"
 }
 
-for dir in skills rules; do
+for dir in $link_dirs; do
   migrate "$dir"
 done
 
@@ -167,7 +174,7 @@ for rule in "$TEMPLATES"/rules/*.md; do
   fi
 done
 
-for dir in skills rules; do
+for dir in $link_dirs; do
   link="$project/.claude/$dir"
   if { [ -e "$link" ] || [ -L "$link" ]; } && ! { $dry_run && [[ " $migrated " == *" $dir "* ]]; }; then
     skip ".claude/$dir"
@@ -229,8 +236,9 @@ is_linked() {
 
 # When the whole .claude/ is ignored, only the links are re-included; everything else in it stays ignored.
 reinclude_links() {
-  local dir hidden="" origin
-  for dir in skills rules; do
+  local dir hidden="" origin dirs="$link_dirs"
+  if ! $with_agents && [ -L "$project/.claude/agents" ]; then dirs="$dirs agents"; fi
+  for dir in $dirs; do
     if is_linked "$dir" && ignored ".claude/$dir"; then hidden="$hidden $dir"; fi
   done
   [ -n "$hidden" ] || return 0
@@ -258,6 +266,10 @@ if git -C "$project" rev-parse --git-dir > /dev/null 2>&1; then
   $dry_run || ignored .env || warn ".env is not ignored: a rule in .gitignore re-includes it."
 else
   warn "not a Git repository yet: after git init, run again so the ignore rules can be checked."
+fi
+
+if $with_agents && ! $dry_run && [ -z "$(ls -A "$project/.agents/agents" 2> /dev/null)" ]; then
+  warn ".agents/agents is empty and Git does not track empty folders: add an agent and commit it together with the .claude/agents link."
 fi
 
 $dry_run && echo "Dry run: nothing changed." || echo "Done. Fill the TODO markers in AGENTS.md."
