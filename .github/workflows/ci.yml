@@ -33,6 +33,35 @@ jobs:
           test "$(cat "$HOME/.claude/skills/git-workflow/SKILL.md")" = old
           test "$(ls -A "$HOME/.claude/skills")" = git-workflow
           if ./scripts/install.sh --stack typo; then exit 1; fi
+      - name: install.sh --with-agents round trip
+        run: |
+          export HOME="$RUNNER_TEMP/agents-home"
+          mkdir -p "$HOME/.claude/agents" && echo old > "$HOME/.claude/agents/reviewer.md"
+          ./scripts/install.sh --stack flutter --with-agents
+          test -L "$HOME/.claude/agents/mobile-flutter.md"
+          test -L "$HOME/.agents/agents/analyst.md"
+          test -L "$HOME/.claude/skills/specialist-agents"
+          test "$(ls "$HOME"/.moonlight-harness/backups/*/claude/agents)" = reviewer.md
+          ./scripts/install.sh --uninstall
+          test "$(cat "$HOME/.claude/agents/reviewer.md")" = old
+          test "$(ls -A "$HOME/.claude/agents")" = reviewer.md
+          test -z "$(ls -A "$HOME/.agents/agents")"
+          warnings="$(./scripts/install.sh --stack python --with-agents --dry-run 2>&1)"
+          grep -q 'mobile-flutter.md loads skills from stacks that are not selected: design flutter' <<< "$warnings"
+      - name: link-project.sh --agents
+        run: |
+          project="$RUNNER_TEMP/with-agents"; mkdir -p "$project"
+          warnings="$(./scripts/link-project.sh "$project" --agents 2>&1)"
+          grep -q 'agents is empty' <<< "$warnings"
+          test "$(readlink "$project/.claude/agents")" = ../.agents/agents
+          old="$RUNNER_TEMP/with-agents-existing"; mkdir -p "$old/.claude/agents"; echo a > "$old/.claude/agents/mine.md"
+          ./scripts/link-project.sh "$old" --agents
+          test "$(readlink "$old/.claude/agents")" = ../.agents/agents
+          test "$(cat "$old/.agents/agents/mine.md")" = a
+          again="$RUNNER_TEMP/with-agents-again"; mkdir -p "$again/.agents/agents" "$again/.claude"; git init -q "$again"
+          ln -s ../.agents/agents "$again/.claude/agents"; echo '.claude/*' > "$again/.gitignore"
+          ./scripts/link-project.sh "$again"
+          if git -C "$again" check-ignore -q --no-index .claude/agents; then echo '.claude/agents is ignored'; exit 1; fi
       - name: link-project.sh
         run: |
           project="$RUNNER_TEMP/R&D app"
@@ -166,6 +195,26 @@ jobs:
           if ((Get-Content "$env:USERPROFILE\.claude\skills\git-workflow\SKILL.md") -ne 'old') { throw 'backup was not restored' }
           if ((Get-ChildItem "$env:USERPROFILE\.claude\skills").Count -ne 1) { throw 'uninstall left links behind' }
           if (-not (Test-Path .\skills\common\coding-principles\SKILL.md)) { throw 'uninstall touched the repo' }
+      - name: install.ps1 -WithAgents round trip
+        shell: powershell
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'agents-home'
+          $claudeAgents = "$env:USERPROFILE\.claude\agents"
+          New-Item -ItemType Directory -Path $claudeAgents -Force | Out-Null
+          Set-Content "$claudeAgents\reviewer.md" 'old'
+          .\scripts\install.ps1 -Stack flutter -WithAgents
+          if (-not (Get-Item "$claudeAgents\mobile-flutter.md" -Force).LinkType) { throw 'agent file is not a link' }
+          if (-not (Get-Item "$env:USERPROFILE\.agents\agents\analyst.md" -Force).LinkType) { throw 'shared agent file is not a link' }
+          if (-not (Test-Path "$env:USERPROFILE\.claude\skills\specialist-agents\SKILL.md")) { throw 'common skills were not installed with the agents' }
+          $backup = Get-ChildItem "$env:USERPROFILE\.moonlight-harness\backups" -Recurse -Filter reviewer.md
+          if (-not $backup -or $backup.FullName -notmatch '\\claude\\agents\\reviewer\.md$') { throw 'existing agent file was not backed up under claude\agents' }
+          $warnings = .\scripts\install.ps1 -Stack python -WithAgents -DryRun *>&1 | Out-String -Width 4096
+          if ($warnings -notmatch [regex]::Escape('mobile-flutter.md loads skills from stacks that are not selected: design flutter')) { throw 'missing-stack warning not shown' }
+          .\scripts\install.ps1 -Uninstall
+          if ((Get-Content "$claudeAgents\reviewer.md") -ne 'old') { throw 'agent backup was not restored' }
+          if ((@(Get-ChildItem $claudeAgents -Force | ForEach-Object Name) -join ',') -ne 'reviewer.md') { throw 'uninstall left agent links or lost the user file' }
+          if (@(Get-ChildItem "$env:USERPROFILE\.agents\agents" -Force).Count) { throw 'uninstall left shared agent links behind' }
+          if (-not (Test-Path .\agents\analyst.md)) { throw 'uninstall touched the repo' }
       - name: link-project.ps1
         shell: powershell
         run: |
@@ -183,6 +232,20 @@ jobs:
           .\scripts\link-project.ps1 -Project $old
           if ((Get-Content "$old\.agents\rules\style.md") -ne 'style') { throw 'rule not moved' }
           if (-not (Get-Item "$old\.claude\rules" -Force).LinkType) { throw 'rules link not created after moving' }
+      - name: link-project.ps1 -Agents
+        shell: powershell
+        run: |
+          $project = Join-Path $env:RUNNER_TEMP 'with-agents'
+          New-Item -ItemType Directory -Path $project | Out-Null
+          .\scripts\link-project.ps1 -Project $project -Agents
+          if (-not (Test-Path "$project\.agents\agents")) { throw 'agents folder not created' }
+          if (-not (Get-Item "$project\.claude\agents" -Force).LinkType) { throw 'agents link not created' }
+          $old = Join-Path $env:RUNNER_TEMP 'with-agents-existing'
+          New-Item -ItemType Directory -Path "$old\.claude\agents" -Force | Out-Null
+          Set-Content "$old\.claude\agents\mine.md" 'a'
+          .\scripts\link-project.ps1 -Project $old -Agents
+          if ((Get-Content "$old\.agents\agents\mine.md") -ne 'a') { throw 'agent file not moved' }
+          if (-not (Get-Item "$old\.claude\agents" -Force).LinkType) { throw 'agents link not created after moving' }
       - name: link-project.ps1 never loses content
         shell: powershell
         run: |

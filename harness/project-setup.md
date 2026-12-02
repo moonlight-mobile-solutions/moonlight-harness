@@ -26,6 +26,7 @@ It creates, without overwriting or deleting any file:
 | `.agents/skills/` | Project skills, read by Codex, Gemini CLI, Cursor and Copilot |
 | `.agents/rules/` | Standing rules of the project (language, punctuation, release cadence...) |
 | `.claude/skills`, `.claude/rules` | Symlinks to the `.agents/` folders, read by Claude Code |
+| `.agents/agents/`, `.claude/agents` | Only with `--agents` (`-Agents`): the project's own sub-agents, and the link Claude Code reads |
 | `.gitignore` lines | Keep the agent files tracked even if a global gitignore hides them, and ignore the personal files and `.env`. Ignore patterns go at the top, so the exceptions the project already has still win. If the whole `.claude/` is ignored, only the links that were created are re-included |
 
 Then fill the `TODO` markers in `AGENTS.md`.
@@ -56,7 +57,7 @@ Add these only when there is something real to put in them. No empty folders or 
 | `.mcp.json` | The project depends on an MCP server (tokens stay in environment variables) | yes |
 | `.claude/settings.json` | The team shares permissions, model or hooks | yes |
 | `.claude/settings.local.json` | You override the above on your machine | no |
-| `.claude/agents/` | The project needs its own sub-agent | yes |
+| `.agents/agents/` (run `link-project` with `--agents`) | The project needs its own sub-agent. The shared specialists install on your machine with `install.sh --with-agents` | yes |
 | `.claude/hooks/` | A rule must be enforced by a script, registered in `settings.json` | yes |
 
 There is no `commands/` folder: Claude Code treats custom commands as skills, so write a skill.

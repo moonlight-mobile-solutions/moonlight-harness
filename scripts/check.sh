@@ -16,6 +16,20 @@ frontmatter_field() {
   ' "$1"
 }
 
+agent_skill_refs() {
+  awk '
+    /^## / { on = ($0 == "## Load first" || $0 == "## Load when the task needs it"); next }
+    on && /^- `/ && !/\(third-party/ {
+      line = $0
+      sub(/: .*/, "", line)
+      while (match(line, /`[a-z0-9-]+`/)) {
+        print substr(line, RSTART + 1, RLENGTH - 2)
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$1"
+}
+
 echo "== skills"
 for required in AGENTS.md CLAUDE.md harness/templates/AGENTS.md harness/templates/CLAUDE.md; do
   git ls-files --error-unmatch "$required" > /dev/null 2>&1 || git ls-files --others --exclude-standard --error-unmatch "$required" > /dev/null 2>&1 \
@@ -42,6 +56,42 @@ for stack_dir in skills/*/; do
     esac
     [ "${#description}" -le 1024 ] || fail "$file description is longer than 1024 characters"
     grep -q "skills/$stack/$name" "$stack_dir/README.md" 2>/dev/null || fail "skills/$stack/README.md does not list $name"
+  done
+done
+
+echo "== agents"
+for file in agents/*.md; do
+  [ -f "$file" ] || continue
+  name="$(basename "$file" .md)"
+  [ "$(head -n1 "$file")" = "---" ] || fail "$file does not start with a frontmatter block"
+  declared="$(frontmatter_field "$file" name)"
+  description="$(frontmatter_field "$file" description)"
+  [ "$declared" = "$name" ] || fail "$file declares name '$declared', file is '$name'"
+  [[ "$name" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail "$name is not lowercase-kebab-case"
+  [ -n "$description" ] || fail "$file has no description"
+  case "$description" in
+    \"*)
+      if [ "${#description}" -lt 2 ] || [[ "$description" != *\" ]]; then
+        fail "$file description starts with a double quote but does not end with one"
+      else
+        inner="${description#\"}"
+        inner="${inner%\"}"
+        if printf '%s\n' "$inner" | grep -qE '(^|[^\\])"'; then
+          fail "$file description has an unescaped double quote inside it"
+        fi
+      fi
+      ;;
+    *': '*) fail "$file description has ': ' unquoted, which is invalid YAML; wrap it in double quotes" ;;
+  esac
+  [ "${#description}" -le 1024 ] || fail "$file description is longer than 1024 characters"
+  case "$(frontmatter_field "$file" model)" in
+    opus|sonnet|haiku|inherit) ;;
+    '') fail "$file has no model" ;;
+    *) fail "$file has an unknown model; use opus, sonnet, haiku or inherit" ;;
+  esac
+  grep -q "^| .*\`$name\`" skills/common/specialist-agents/SKILL.md || fail "skills/common/specialist-agents/SKILL.md has no table row for $name"
+  for ref in $(agent_skill_refs "$file"); do
+    ls -d skills/*/"$ref" > /dev/null 2>&1 || fail "$file loads '$ref', which is not a skill of this repo"
   done
 done
 
